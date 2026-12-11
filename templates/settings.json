@@ -34,7 +34,8 @@
     "filesystem": {
       "denyRead": [
         "~/",
-        "~/.ssh/gh_<YOU>_ed25519"
+        "~/.ssh/gh_<YOU>_ed25519",
+        "/mnt"
       ],
       "allowRead": [
         "~/.claude",

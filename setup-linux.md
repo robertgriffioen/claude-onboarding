@@ -56,7 +56,8 @@ and fill in the placeholders. Key parts:
 - `env`: the bot's author/committer identity, `GIT_CONFIG_GLOBAL=/dev/null` (Claude ignores your
   `~/.gitconfig`), the `gh` credential helper and `push.default=current`.
 - `sandbox`: on, and Claude refuses to start without it. Reads in `~` are denied except what's
-  listed; your SSH key is explicitly denied. Network only to the listed domains.
+  listed; your SSH key is explicitly denied. `/mnt` is denied too: on WSL that is where the
+  Windows drives are (see `setup-windows.md`). Network only to the listed domains.
 - Add a domain to `allowedDomains` only when you decide Claude needs it.
 
 ## 7. Instructions: CLAUDE.md
