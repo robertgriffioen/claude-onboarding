@@ -32,10 +32,32 @@ sudo apt update && sudo apt upgrade -y
   terminal), or open `\\wsl$\Ubuntu\home\<user>` in Explorer.
 - **Browser logins** (Claude, `gh auth login`) open or print a URL; complete it in your Windows browser.
 
-## 3. Continue with the Linux steps
+## 3. What WSL can reach on Windows
+WSL2 is a VM: root in Ubuntu is not a Windows administrator. But by default WSL is open to
+**your Windows user**:
+- Windows drives are mounted (`C:` → `/mnt/c`) with your Windows user's rights, so any Linux
+  user can read and write your Windows profile, browser data, a Windows-side `.ssh`, etc.
+- Windows programs (`powershell.exe`, `cmd.exe`) can be started from WSL and run as your Windows user.
+
+For Claude this is closed off in `templates/settings.json`: `/mnt` is in `sandbox.filesystem.denyRead`
+(reading), and writing is only allowed in `~/projects`, `~/knowledgebase` and `~/Downloads`.
+Your own access in WSL stays unchanged.
+
+Optional, stricter: also limit WSL itself in `/etc/wsl.conf` (applies to you too; run
+`wsl --shutdown` in PowerShell afterwards):
+```ini
+[interop]
+# no Windows programs from WSL (breaks `code .`)
+enabled = false
+# no Windows folders in the Linux PATH
+appendWindowsPath = false
+```
+
+## 4. Continue with the Linux steps
 Open the Ubuntu terminal and follow [`setup-linux.md`](setup-linux.md) from step 1.
 Notes for WSL along the way:
 - **Step 1 (install Claude Code):** use the Linux install instructions, inside WSL.
+- **Step 6 (settings):** keep `/mnt` in `denyRead` (see section 3).
 - **Sandbox fix (last step):** probably not needed in WSL, as the WSL kernel usually doesn't restrict
   user namespaces. Only apply it if `claude` quits right after starting.
 
