@@ -70,14 +70,19 @@ Read it through: it is *your* contract with Claude, change whatever doesn't fit 
    "Default to PR title and description"; enable *Automatically delete head branches*.
 3. Seed it (from this onboarding repo's folder):
    ```bash
-   cp -r templates/knowledgebase/. ~/knowledgebase/
+   mkdir -p ~/knowledgebase/.claude
+   cp -r templates/knowledgebase/README.md templates/knowledgebase/.gitignore \
+         templates/knowledgebase/learning ~/knowledgebase/
+   cp templates/knowledgebase/.claude.template/SUMMARY.md.template ~/knowledgebase/.claude/SUMMARY.md
+   cp templates/knowledgebase/.claude.template/TODO.md.template ~/knowledgebase/.claude/TODO.md
    cd ~/knowledgebase && git init -b main
    git remote add origin https://github.com/<YOU>/knowledgebase.git
    git add README.md learning/README.md .gitignore
    git commit -m "Initial knowledgebase structure" && git push -u origin main
    ```
-   `.claude/` (SUMMARY.md, TODO.md) stays local: it is git-ignored. Replace the placeholders in
-   all copied files.
+   The `.template` suffixes only mark the files as templates in this repo: in the knowledgebase
+   they become `.claude/SUMMARY.md` and `.claude/TODO.md`. That `.claude/` stays local: it is
+   git-ignored. Replace the placeholders in all copied files.
 
 ## 9. Sandbox on Ubuntu (only if Claude quits at startup)
 Ubuntu 24.04+ restricts unprivileged user namespaces, which the sandbox (bubblewrap) needs.
