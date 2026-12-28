@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# gh-status: report what happened in one or more GitHub organizations since the last check:
+# releases, PRs and issues (opened, merged, closed, other activity), split into people and bots,
+# plus everything that is still open. Needs: gh (logged in), jq, GNU date.
+# The GraphQL queries are in single quotes on purpose: $q, $org and $endCursor are GraphQL
+# variables, not shell variables.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: gh-status [options] [ORG...]
+
+Reports activity in the given GitHub organizations since the last run.
+Without ORG arguments, the orgs are read from ~/.config/gh-status/orgs (one per line, # for comments).
+
+Options:
+  --since DATE   report from DATE (anything `date -d` understands, e.g. 2026-12-20 or "3 days ago")
+                 instead of the last check
+  --dry          don't save this run as the last check
+  --personal-bots LOGIN[,LOGIN...]
+                 personal bot accounts: ordinary user accounts that people use for their bot or AI
+                 assistant; shown in their own section. Without this option they are read from
+                 ~/.config/gh-status/personal-bots (one login per line, # for comments).
+  -v, --verbose  list every bot item and every open issue instead of counts
+  -h, --help     show this help
+
+The time of the last check is kept per set of orgs in $GH_STATUS_STATE
+(default: ~/.local/state/gh-status). The first run looks back 7 days.
+EOF
+}
+
+since_arg="" dry=0 verbose=false orgs=() pbots_arg="" pbots_given=0
+while (($#)); do
+  case "$1" in
+    --since) since_arg="${2:?--since needs a date}"; shift 2 ;;
+    --personal-bots) pbots_arg="${2?--personal-bots needs a list of logins}"; pbots_given=1; shift 2 ;;
+    --dry) dry=1; shift ;;
+    -v|--verbose) verbose=true; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "gh-status: unknown option $1" >&2; usage >&2; exit 2 ;;
+    *) orgs+=("$1"); shift ;;
+  esac
+done
+
+if ((${#orgs[@]} == 0)); then
+  config="${XDG_CONFIG_HOME:-$HOME/.config}/gh-status/orgs"
+  [[ -r "$config" ]] || { echo "gh-status: no orgs given and $config not found" >&2; exit 2; }
+  mapfile -t orgs < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$config")
+  ((${#orgs[@]})) || { echo "gh-status: $config lists no orgs" >&2; exit 2; }
+fi
+
+for cmd in gh jq; do
+  command -v "$cmd" >/dev/null || { echo "gh-status: $cmd is not installed" >&2; exit 2; }
+done
+
+# Personal bot accounts, as a JSON array of lowercase logins (GitHub logins ignore case).
+if ((pbots_given)); then
+  pbots_list=$(tr ',' '\n' <<<"$pbots_arg")
+else
+  pbots_config="${XDG_CONFIG_HOME:-$HOME/.config}/gh-status/personal-bots"
+  pbots_list=$(cat "$pbots_config" 2>/dev/null || true)
+fi
+pbots=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' <<<"$pbots_list" | jq -R 'ascii_downcase' | jq -sc .)
+
+# One state file per set of orgs, so different org sets don't reset each other's "last check".
+state_dir="${GH_STATUS_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/gh-status}"
+state_file="$state_dir/last-$(printf '%s\n' "${orgs[@]}" | sort -u | paste -sd+)"
+
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+if [[ -n "$since_arg" ]]; then
+  since=$(date -u -d "$since_arg" +%Y-%m-%dT%H:%M:%SZ)
+  since_label="--since"
+elif [[ -s "$state_file" ]]; then
+  since=$(<"$state_file")
+  since_label="last check"
+else
+  since=$(date -u -d "7 days ago" +%Y-%m-%dT%H:%M:%SZ)
+  since_label="first run, 7 days back"
+fi
+
+# GitHub search (issues and PRs), all pages. Prints one JSON object per line.
+search() {
+  gh api graphql --paginate -f q="$1" -f query='
+    query($q: String!, $endCursor: String) {
+      search(query: $q, type: ISSUE, first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on Issue { number title url state createdAt closedAt
+                         repository { name } author { __typename login } }
+          ... on PullRequest { number title url state isDraft createdAt closedAt mergedAt
+                               repository { name } author { __typename login } mergedBy { login } }
+        }
+      }
+    }' --jq '.data.search.nodes[]'
+}
+
+# Latest releases of every non-archived repo in the org (repos beyond the first 100 are skipped).
+releases() {
+  gh api graphql -f org="$1" -f query='
+    query($org: String!) {
+      organization(login: $org) {
+        repositories(first: 100, isArchived: false) {
+          pageInfo { hasNextPage }
+          nodes { name releases(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+                    nodes { tagName name publishedAt isPrerelease isDraft url author { login } } } }
+        }
+      }
+    }' --jq '.data.organization.repositories'
+}
+
+data="[]"
+for org in "${orgs[@]}"; do
+  echo "gh-status: fetching $org..." >&2
+  active=$(search "org:$org updated:>=$since" | jq -s .)
+  open=$(search "org:$org is:open" | jq -s .)
+  rel=$(releases "$org")
+  if [[ $(jq '.pageInfo.hasNextPage' <<<"$rel") == true ]]; then
+    echo "gh-status: warning: $org has more than 100 repos; releases of the rest are skipped" >&2
+  fi
+  data=$(jq --arg org "$org" --argjson a "$active" --argjson o "$open" --argjson r "$rel" \
+    '. + [{org: $org, active: $a, open: $o, repos: $r.nodes}]' <<<"$data")
+done
+
+jq -r --arg since "$since" --arg now "$now" --arg label "$since_label" --argjson verbose "$verbose" --argjson pbots "$pbots" '
+  def isbot: (.author.__typename == "Bot") or ((.author.login // "") | endswith("[bot]"));
+  def who: .author.login // "ghost";
+  def ispbot: (isbot | not) and ((who | ascii_downcase) as $l | $pbots | index($l) != null);
+  def isperson: (isbot | not) and (ispbot | not);
+  def kind: if .__typename == "PullRequest" then "PR" else "issue" end;
+  # What happened to the item in the period; the last thing wins.
+  def action: if .state == "MERGED" and (.mergedAt // "") >= $since then "merged"
+              elif .state == "CLOSED" and (.closedAt // "") >= $since then "closed"
+              elif .createdAt >= $since then "opened"
+              else "active" end;
+  def icon: {merged: "✅ merged", closed: "❌ closed", opened: "🆕 opened", active: "💬 active"}[action];
+  def order: {merged: 0, closed: 1, opened: 2, active: 3}[action];
+  def new: if .createdAt >= $since and action != "opened" then " (new)" else "" end;
+  def short: if length > 72 then .[0:71] + "…" else . end;
+  def ref: "\(.repository.name)#\(.number)";
+  def line: "- \(ref) \(icon) \(kind)\(new): \(.title | short) (by \(who)" +
+            (if action == "merged" and .mergedBy then ", merged by \(.mergedBy.login)" else "" end) + ")";
+  def stamp: .[0:16] | sub("T"; " ") + " UTC";
+  def counts: group_by(action) | map("\(length) \(.[0] | action)") | join(", ");
+  def age: ((now - (.createdAt | fromdate)) / 86400 | floor) as $d | "\($d)d";
+  def releases_in: [.repos[] | .name as $repo | .releases.nodes[]
+                    | select(.isDraft | not) | select((.publishedAt // "") >= $since) | . + {repo: $repo}];
+
+  "# GitHub status: \(map(.org) | join(", "))",
+  "Period: \($since | stamp) (\($label)) → \($now | stamp)",
+  "",
+  "## Summary",
+  (map(releases_in | length) | add) as $r
+  | ([.[].active[] | select(isperson)]) as $p
+  | ([.[].active[] | select(ispbot)]) as $pb
+  | ([.[].active[] | select(isbot)]) as $b
+  | "- Releases: \($r)",
+    "- People: \(if ($p | length) > 0 then $p | counts else "nothing" end)",
+    "- Personal bots: \(if ($pb | length) > 0 then $pb | counts else "nothing" end)",
+    "- Bots: \(if ($b | length) > 0 then $b | counts else "nothing" end)",
+  "",
+  (.[] |
+    "## \(.org)",
+    (releases_in | if length > 0 then
+       "### 🚀 Releases",
+       (sort_by(.publishedAt)[] | "- \(.repo) \(.tagName)\(if .isPrerelease then " (pre-release)" else "" end) \(.publishedAt[0:10]) by \(.author.login // "?")")
+     else empty end),
+    ([.active[] | select(isperson)] | if length > 0 then
+       "### 👤 People",
+       (sort_by(.repository.name, order, .number)[] | line)
+     else empty end),
+    ([.active[] | select(ispbot)] | if length > 0 then
+       "### 🧑‍💻 Personal bots",
+       ("Accounts: " + (group_by(who | ascii_downcase) | map("\(.[0] | who) (\(counts))") | join("; "))),
+       (sort_by(.repository.name, order, .number)[] | line)
+     else empty end),
+    ([.active[] | select(isbot)] | if length > 0 then
+       "### 🤖 Bots",
+       (group_by(who)[] | "- \(.[0] | who): \(counts)"),
+       (if $verbose then sort_by(.repository.name, order, .number)[] | "  " + line
+        else map(select(action == "merged")) | if length > 0 then
+          "  - merged per repo: " + (group_by(.repository.name) | map("\(.[0].repository.name) \(length)") | join(", ")),
+          "  - merged by: " + (group_by(.mergedBy.login) | map("\(.[0].mergedBy.login // "?") \(length)") | join(", "))
+        else empty end end)
+     else empty end),
+    ([.active[]] | if length == 0 and (releases_in | length) == 0 then "Nothing happened." else empty end),
+    "### 📂 Still open",
+    ([.open[] | select(isbot | not)] as $people
+     | ($people | map(select($verbose or kind == "PR")) | sort_by(.repository.name, .number)[]
+        | "- \(ref) \(kind)\(if .isDraft then " (draft)" else "" end): \(.title | short) (by \(who), \(age))"),
+       ($people | map(select(kind == "issue")) | if length > 0 and ($verbose | not) then
+          "- issues (\(length), -v lists them): "
+          + (group_by(.repository.name) | map("\(.[0].repository.name) \(length)") | join(", "))
+        else empty end),
+       (if ($people | length) == 0 then "- nothing from people or personal bots" else empty end)),
+    ([.open[] | select(isbot)] | if length > 0 then
+       "- bots: " + (group_by(.repository.name) | map("\(.[0].repository.name) \(length)") | join(", "))
+     else empty end),
+    ""
+  )
+' <<<"$data"
+
+if ((dry == 0)); then
+  if ! { mkdir -p "$state_dir" && echo "$now" >"$state_file"; } 2>/dev/null; then
+    echo "gh-status: warning: could not save the last check in $state_file" >&2
+  fi
+fi

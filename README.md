@@ -41,3 +41,11 @@ The templates contain placeholders; replace them all before use:
 | `<HOME>` | your (Linux/WSL) home folder, e.g. `/home/jane` |
 
 Check that none are left: `grep -rn '<[A-Z_]*>' ~/.claude/CLAUDE.md ~/.claude/settings.json`
+
+## Optional extras
+
+Not needed for the setup above; install them when they're useful to you.
+
+| Extra | Purpose |
+|---|---|
+| [`extras/gh-status`](extras/gh-status/README.md) | Status report of your GitHub orgs since the last check: releases, PRs and issues by people and bots, what's still open. Script + Claude skill. |
